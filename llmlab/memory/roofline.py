@@ -79,7 +79,7 @@ class MoEAllToAllResult:
 
 
 class RooflineAnalyzer:
-    """Unified Roofline and Mixture-of-Experts interconnect model for llmlab v0.1.2."""
+    """Unified Roofline and Mixture-of-Experts interconnect model for llmlab v0.1.3."""
 
     def __init__(
         self,

@@ -1,12 +1,12 @@
 # Reviewer Quickstart & Reproducibility Manifest
 
-Welcome, O'Reilly Editorial & Technical Reviewers. This suite lets you independently verify the analytical physics, capacity math, serving simulations, and durable execution invariants for **Part 1 (Chapters 1–4)** and **Chapter 10** without requiring a GPU or paid model APIs.
+Welcome, Editorial & Technical Reviewers. This suite lets you independently verify the analytical physics, capacity math, serving simulations, and durable execution invariants for **Part 1 (Chapters 1–4)** and **Chapter 10** without requiring a GPU or paid model APIs.
 
 ---
 
 ## Option A: Fast CPU-Only Verification (No Docker Required)
 
-Verify strict static typing across all 5 packages and run the 29 pure-Python tests covering **Part 1 (Chapters 1–4)** plus **Chapter 10 graph and envelope verification** in under a second:
+Verify strict static typing across all 5 packages and run the 34 pure-Python tests covering **Part 1 (Chapters 1–4)** plus **Chapter 10 graph, envelope, and API-alignment verification** in under a second:
 
 ### Prerequisites
 - Python 3.11+
@@ -18,7 +18,7 @@ Run these commands from the repository root:
 # 1. Install package in editable mode with development test dependencies
 pip install -e ".[dev]"
 
-# 2. Execute strict mypy + the 5 non-DB test modules (29 tests)
+# 2. Execute strict mypy + the 6 non-DB test modules (34 tests)
 make verify-part1
 ```
 
@@ -34,7 +34,7 @@ make verify-part1
 
 ## Option B: Full Database-Backed Verification (Docker + PostgreSQL 16)
 
-Verify all 41 tests, combining the 29 pure-Python checks above with the 12 PostgreSQL 16 transactional concurrency, crash-recovery, and suspension-token tests from **Chapter 10**:
+Verify all 46 tests, combining the 34 pure-Python checks above with the 12 PostgreSQL 16 transactional concurrency, crash-recovery, and suspension-token tests from **Chapter 10**:
 
 ### Prerequisites
 - Python 3.11+
@@ -50,7 +50,7 @@ docker compose up -d
 # 2. Install package in editable mode with development test dependencies (if not already installed)
 pip install -e ".[dev]"
 
-# 3. Execute the complete verification harness (mypy --strict + all 41 pytest tests)
+# 3. Execute the complete verification harness (mypy --strict + all 46 pytest tests)
 make verify-book
 ```
 

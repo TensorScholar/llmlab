@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from llmlab.durable.idempotency import _frame
 
-RESUMPTION_DOMAIN: Final[bytes] = b"llmlab/resumption-token/v1"
-RESUME_DOMAIN: Final[bytes] = RESUMPTION_DOMAIN
+RESUME_DOMAIN: Final[bytes] = b"llmlab/resume-token/v1"
+RESUMPTION_DOMAIN: Final[bytes] = RESUME_DOMAIN
 
 
 class SuspensionError(Exception):
@@ -31,17 +31,19 @@ class SuspensionExpired(SuspensionError):
     """Raised when a valid resumption token is presented after its expiration timestamp."""
 
 
-@dataclass(frozen=True, slots=True)
-class IssuedResumptionToken:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResumptionTicket:
     """Pair of raw bearer token (sent to human reviewer) and its SHA-256 digest (stored in DB)."""
 
     raw_token: str
     token_digest: bytes
-    suspended_at: datetime
-    expires_at: datetime
+    nonce_hex: str = ""
+    audience: str = ""
+    suspended_at: datetime | None = None
+    expires_at: datetime | None = None
 
 
-ResumptionTicket = IssuedResumptionToken
+IssuedResumptionToken = ResumptionTicket
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,7 @@ class ExpiredSuspensionRecord:
 
 def issue_resumption_token(
     secret: bytes,
+    *,
     workflow_id: uuid.UUID,
     branch_id: str,
     step: int,
@@ -77,31 +80,49 @@ def issue_resumption_token(
     audience: str,
     suspended_at: datetime,
     expires_at: datetime,
+    nonce_hex: str | None = None,
     nonce: bytes | None = None,
-) -> IssuedResumptionToken:
+) -> ResumptionTicket:
     """Generate ρ = HMAC-SHA256(K, domain ‖ workflow ‖ branch ‖ step ‖ v ‖ aud ‖ τ_susp ‖ τ_exp ‖ n)."""
     if expires_at <= suspended_at:
         raise ValueError("expires_at must be strictly greater than suspended_at.")
-    entropy = nonce if nonce is not None else os.urandom(16)
-    if len(entropy) < 16:
-        raise ValueError("Resumption token nonce must be at least 16 bytes.")
+    if nonce_hex is not None and nonce is not None:
+        raise ValueError("Provide nonce_hex or nonce, not both.")
 
-    preimage = _frame(
-        RESUMPTION_DOMAIN,
+    if nonce_hex is not None:
+        try:
+            nonce_bytes = bytes.fromhex(nonce_hex)
+        except ValueError as exc:
+            raise ValueError("nonce_hex must be a hexadecimal string.") from exc
+        if len(nonce_bytes) < 16:
+            raise ValueError("Resumption token nonce must be at least 16 bytes.")
+        nonce_value = nonce_hex
+    elif nonce is not None:
+        if len(nonce) < 16:
+            raise ValueError("Resumption token nonce must be at least 16 bytes.")
+        nonce_value = nonce.hex()
+    else:
+        nonce_value = secrets.token_hex(16)
+
+    mac_input = _frame(
+        RESUME_DOMAIN,
         str(workflow_id).encode("utf-8"),
         branch_id.encode("utf-8"),
         str(step).encode("utf-8"),
         str(version).encode("utf-8"),
         audience.encode("utf-8"),
-        suspended_at.isoformat().encode("utf-8"),
-        expires_at.isoformat().encode("utf-8"),
-        entropy,
+        str(int(suspended_at.timestamp())).encode("utf-8"),
+        str(int(expires_at.timestamp())).encode("utf-8"),
+        nonce_value.encode("utf-8"),
     )
-    raw_token = hmac.new(secret, preimage, hashlib.sha256).hexdigest()
-    token_digest = hashlib.sha256(raw_token.encode("ascii")).digest()
-    return IssuedResumptionToken(
-        raw_token=raw_token,
+    raw_mac = hmac.new(secret, mac_input, hashlib.sha256).hexdigest()
+    composite_token = f"{nonce_value}.{raw_mac}"
+    token_digest = hashlib.sha256(composite_token.encode("utf-8")).digest()
+    return ResumptionTicket(
+        raw_token=composite_token,
         token_digest=token_digest,
+        nonce_hex=nonce_value,
+        audience=audience,
         suspended_at=suspended_at,
         expires_at=expires_at,
     )
@@ -206,9 +227,15 @@ async def suspend_workflow(
     branch_id: str,
     expected_version: int,
     fencing_token: int,
-    token: IssuedResumptionToken,
+    token: ResumptionTicket,
 ) -> uuid.UUID:
     """Transition the current RUNNING branch head to SUSPENDED and store the token digest."""
+    suspended_at = token.suspended_at
+    expires_at = token.expires_at
+    if suspended_at is None or expires_at is None:
+        raise SuspensionError(
+            "Resumption ticket must carry suspended_at and expires_at to suspend a workflow."
+        )
     async with conn.begin_nested() if conn.in_transaction() else conn.begin():
         row = (
             await conn.execute(
@@ -218,9 +245,9 @@ async def suspend_workflow(
                     "branch_id": branch_id,
                     "expected_version": expected_version,
                     "fencing_token": fencing_token,
-                    "suspended_at": token.suspended_at,
+                    "suspended_at": suspended_at,
                     "resume_token_digest": token.token_digest,
-                    "expires_at": token.expires_at,
+                    "expires_at": expires_at,
                 },
             )
         ).mappings().first()

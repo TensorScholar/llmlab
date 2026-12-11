@@ -1,4 +1,4 @@
-"""Distributed tracing, four-budget ledgers, and five-contract enforcement for llmlab v0.1.2."""
+"""Distributed tracing, four-budget ledgers, and five-contract enforcement for llmlab v0.1.3."""
 from __future__ import annotations
 
 from llmlab.tracing.budgets import (

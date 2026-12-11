@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import AbstractSet, Any, Final, Mapping
+from typing import AbstractSet, Final, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -146,45 +146,40 @@ class AgentDirectory:
 
 def authorize(
     envelope: AgentEnvelope,
-    directory: AgentDirectory | None = None,
     *,
-    authenticated_sender: str | None = None,
-    **kwargs: Any,
+    authenticated_sender: str,
+    directory: AgentDirectory,
 ) -> None:
     """Enforce sender identity, allowed communication topology, and tool capability grants."""
-    target_directory = directory if directory is not None else kwargs.get("directory")
-    if target_directory is None:
-        raise ValueError("AgentDirectory must be provided to authorize().")
-
-    auth_sender = authenticated_sender or kwargs.get("authenticated_sender")
-    if auth_sender is not None and envelope.sender != auth_sender:
+    if envelope.sender != authenticated_sender:
         raise AuthorizationError(
             f"Sender spoofing detected: envelope claims '{envelope.sender}', "
-            f"but harness authenticated '{auth_sender}'."
+            f"but harness authenticated '{authenticated_sender}'."
         )
 
-    sender_reg = target_directory.agents.get(envelope.sender)
+    sender_reg = directory.agents.get(authenticated_sender)
     if sender_reg is None:
-        raise AuthorizationError(f"Unregistered sender agent '{envelope.sender}'.")
+        raise AuthorizationError(f"Unregistered sender agent '{authenticated_sender}'.")
 
-    if envelope.recipient not in target_directory.agents:
+    if envelope.recipient not in directory.agents:
         raise AuthorizationError(f"Unregistered recipient agent '{envelope.recipient}'.")
 
     if envelope.recipient not in sender_reg.allowed_recipients:
         raise UnauthorizedTopologyEdge(
-            f"Agent '{envelope.sender}' is not authorized to message '{envelope.recipient}'."
+            f"Agent '{authenticated_sender}' is not authorized to message '{envelope.recipient}'."
         )
 
-    if envelope.payload.tool not in target_directory.tool_required_capability:
+    if envelope.payload.tool not in directory.tool_required_capability:
         raise UnauthorizedCapabilityError(
             f"Tool '{envelope.payload.tool}' is not registered in the capability directory."
         )
 
-    required_cap = target_directory.tool_required_capability[envelope.payload.tool]
+    required_cap = directory.tool_required_capability[envelope.payload.tool]
     if (
         required_cap not in sender_reg.capabilities
         and required_cap not in sender_reg.granted_capabilities
     ):
         raise UnauthorizedCapabilityError(
-            f"Agent '{envelope.sender}' lacks capability '{required_cap}' required by tool '{envelope.payload.tool}'."
+            f"Agent '{authenticated_sender}' lacks capability '{required_cap}' "
+            f"required by tool '{envelope.payload.tool}'."
         )

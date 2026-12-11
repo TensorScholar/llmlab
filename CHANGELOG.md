@@ -5,6 +5,25 @@ All notable changes to the `llmlab` reference repository are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-11
+
+### Added
+- Part 1 reference modules for Chapters 1–4: `llmlab/tracing`, `llmlab/memory`, `llmlab/loadgen`, and `llmlab/serving`, together with their analytical and contract test suites.
+- Chapter 10 API-alignment regression tests pinning the durable-execution surface to the submitted manuscript listings.
+- `CITATION.cff` with the book title, author identity, repository URL, MIT license, and version.
+- `.mailmap` normalizing historical commit identities to `Muhammad Atashi <muhammadatashii@gmail.com>`.
+- Secret-file patterns (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`) in `.gitignore`.
+
+### Changed
+- Aligned `llmlab/durable` with the Chapter 10 listings: `RESUME_DOMAIN = b"llmlab/resume-token/v1"`, `Transition.cas_params()`, required keyword-only `authorize()` identity checks, composite nonce-bound resumption tokens, Chapter 10-compatible `execute_idempotent_effect` spellings, lowercase `ProviderCapability` values, and `RuntimeError`-based `UnknownOutcomeError` aliases.
+- `LeaseLost` and `RetryFromVersion` now subclass `ConcurrencyConflict` and accept both the Chapter 10 and repository constructor conventions.
+- Bound the Docker Compose PostgreSQL port to `127.0.0.1:5432`.
+- Added top-level `permissions: contents: read` and disabled checkout credential persistence in CI.
+- Updated repository version references, reviewer counts, and quickstart positioning for the `v0.1.3` release.
+
+### Note
+- `v0.1.2` remains the Chapter 10 durable-execution engine release. `v0.1.3` incorporates the Part 1 modules and the Chapter 10 API alignment without moving or deleting the published `v0.1.2` tag.
+
 ## [0.1.2] - 2026-11-09
 
 ### Added

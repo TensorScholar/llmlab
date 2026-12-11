@@ -1,4 +1,4 @@
-# `llmlab` (`v0.1.2`) — Reference Implementation
+# `llmlab` (`v0.1.3`) — Reference Implementation
 
 [![CI](https://github.com/TensorScholar/llmlab/actions/workflows/ci.yml/badge.svg)](https://github.com/TensorScholar/llmlab/actions/workflows/ci.yml)
 [![Status: Public, CI-Verified](https://img.shields.io/badge/Status-Public%2C%20CI--Verified-brightgreen.svg)](https://github.com/TensorScholar/llmlab)
@@ -7,11 +7,16 @@
 
 Official companion reference repository for the upcoming book *Inside Production LLM Systems: Engineering Latency, Cost, Reliability, and Security for Production AI Infrastructure* by Muhammad Atashi, featuring the runnable reference implementations for **Part 1 (Chapters 1–4)** and **Chapter 10: Durable and Multi-Agent Execution**.
 
+## Release History
+
+- **v0.1.3** — Incorporates the Part 1 reference modules (`tracing`, `memory`, `loadgen`, `serving`) and aligns the Chapter 10 durable-execution APIs with the submitted manuscript listings. Adds citation metadata, author mail mapping, secret-file ignores, localhost-only Compose binding, and CI hardening.
+- **v0.1.2** — Chapter 10 durable execution engine, reviewer quickstart, verification harness, and print-ready diagrams.
+
 ---
 
 ## Architectural Overview
 
-`llmlab` (`v0.1.2`) is engineered with a **100% local-first, zero-cloud-dependency** runtime (Python 3.11+, PostgreSQL 16, SQLAlchemy 2.0 `asyncio`, `asyncpg`, and Pydantic v2). Every analytical model, contract enforcement hook, and state-machine invariant maps 1-to-1 to the formal definitions and code listings in the book:
+`llmlab` (`v0.1.3`) is engineered with a **100% local-first, zero-cloud-dependency** runtime (Python 3.11+, PostgreSQL 16, SQLAlchemy 2.0 `asyncio`, `asyncpg`, and Pydantic v2). Every analytical model, contract enforcement hook, and state-machine invariant maps 1-to-1 to the formal definitions and code listings in the book:
 
 ### Part 1 — Inference & Distributed Systems Foundations (Chapters 1–4, Pure Python)
 
@@ -51,7 +56,9 @@ Official companion reference repository for the upcoming book *Inside Production
 .
 ├── .github/workflows/ci.yml
 ├── .gitignore
+├── .mailmap
 ├── CHANGELOG.md
+├── CITATION.cff
 ├── LICENSE
 ├── Makefile
 ├── README.md
@@ -110,6 +117,7 @@ Official companion reference repository for the upcoming book *Inside Production
     ├── test_memory_roofline.py
     ├── test_loadgen_queueing.py
     ├── test_serving_architectures.py
+    ├── test_chapter10_api_alignment.py
     ├── test_graph_termination.py
     ├── test_cas_concurrency.py
     ├── test_idempotency_crash.py
@@ -124,19 +132,19 @@ Two verification paths are provided depending on whether you want instant CPU-on
 
 ### 1. Fast CPU-Only Verification (No Docker or PostgreSQL Required)
 
-Verify strict static typing across all 5 packages and run the 29 pure-Python tests covering **Part 1 (Chapters 1–4)** plus **Chapter 10 static graph & envelope checks**:
+Verify strict static typing across all 5 packages and run the 34 pure-Python tests covering **Part 1 (Chapters 1–4)** plus **Chapter 10 static graph, envelope, and API-alignment checks**:
 
 ```bash
 # 1. Install llmlab in editable mode with development dependencies
 pip install -e ".[dev]"
 
-# 2. Run mypy --strict + non-DB test suite (29 tests across 5 test modules)
+# 2. Run mypy --strict + non-DB test suite (34 tests across 6 test modules)
 make verify-part1
 ```
 
 ### 2. Full Database-Backed Verification (Docker + PostgreSQL 16)
 
-Reproduce the complete static type check alongside all 41 tests (Part 1 analytical/serving suites plus Chapter 10 PostgreSQL 16 transactional CAS, crash-recovery idempotency, and suspension-token tests):
+Reproduce the complete static type check alongside all 46 tests (Part 1 analytical/serving suites plus Chapter 10 PostgreSQL 16 transactional CAS, crash-recovery idempotency, and suspension-token tests):
 
 ```bash
 # 1. Start the local PostgreSQL 16 container and initialize sql/01_schema.sql
@@ -145,7 +153,7 @@ docker compose up -d
 # 2. Install llmlab in editable mode with development dependencies
 pip install -e ".[dev]"
 
-# 3. Execute the complete verification harness (mypy --strict + all 41 pytest tests)
+# 3. Execute the complete verification harness (mypy --strict + all 46 pytest tests)
 make verify-book
 ```
 
@@ -158,15 +166,16 @@ For a step-by-step reviewer manifest, see [`docs/reviewer-quickstart.md`](docs/r
 # Strict static type analysis across all 5 packages and test modules
 mypy --strict llmlab tests
 
-# Non-DB pure-Python subset (Part 1 Chapters 1-4 + Chapter 10 graph/envelope tests)
+# Non-DB pure-Python subset (Part 1 Chapters 1-4 + Chapter 10 graph/envelope/API tests)
 pytest -v \
   tests/test_tracing_contracts.py \
   tests/test_memory_roofline.py \
   tests/test_loadgen_queueing.py \
   tests/test_serving_architectures.py \
+  tests/test_chapter10_api_alignment.py \
   tests/test_graph_termination.py
 
-# Complete unit and PostgreSQL concurrency/crash-recovery integration suite (41 tests)
+# Complete unit and PostgreSQL concurrency/crash-recovery integration suite (46 tests)
 pytest -v tests/
 ```
 

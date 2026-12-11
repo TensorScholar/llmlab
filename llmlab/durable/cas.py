@@ -22,30 +22,62 @@ class ConcurrencyConflict(DurableExecutionError):
     """Raised when a branch head cannot be advanced due to terminal state or non-commutative conflict."""
 
 
-class LeaseLost(DurableExecutionError):
+class LeaseLost(ConcurrencyConflict):
     """Raised when the worker's fencing token has been superseded by a newer leaseholder."""
 
-    def __init__(self, worker_token: int, head_token: int) -> None:
-        super().__init__(
-            f"Worker fencing token {worker_token} is stale compared to branch head token {head_token}."
-        )
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        worker_token: int | None = None,
+        head_token: int | None = None,
+    ) -> None:
+        if message is None:
+            message = (
+                f"Worker fencing token {worker_token} is stale compared to branch head "
+                f"token {head_token}."
+            )
+        super().__init__(message)
         self.worker_token = worker_token
         self.head_token = head_token
 
 
-class RetryFromVersion(DurableExecutionError):
+class RetryFromVersion(ConcurrencyConflict):
     """Raised when a commutative delta misses CAS and can be rebased onto the new head version."""
 
     def __init__(
         self,
-        current_version: int,
-        current_checkpoint_id: uuid.UUID,
-        current_state_payload: dict[str, Any],
+        current_version: int | None = None,
+        current_checkpoint_id: uuid.UUID | None = None,
+        current_state_payload: dict[str, Any] | None = None,
+        *,
+        latest_version: int | None = None,
+        head_checkpoint_id: uuid.UUID | str | None = None,
+        head_state: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(f"CAS conflict on commutative transition; rebase onto version {current_version}.")
-        self.current_version = current_version
-        self.current_checkpoint_id = current_checkpoint_id
-        self.current_state_payload = current_state_payload
+        version = current_version if current_version is not None else latest_version
+        if version is None:
+            raise TypeError("RetryFromVersion requires current_version or latest_version.")
+
+        checkpoint_id = current_checkpoint_id
+        if checkpoint_id is None and head_checkpoint_id is not None:
+            checkpoint_id = (
+                head_checkpoint_id
+                if isinstance(head_checkpoint_id, uuid.UUID)
+                else uuid.UUID(head_checkpoint_id)
+            )
+
+        state = current_state_payload if current_state_payload is not None else head_state
+        if state is None:
+            state = {}
+
+        super().__init__(f"CAS conflict on commutative transition; rebase onto version {version}.")
+        self.current_version = version
+        self.latest_version = version
+        self.current_checkpoint_id = checkpoint_id
+        self.head_checkpoint_id = checkpoint_id
+        self.current_state_payload = state
+        self.head_state = state
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +124,10 @@ class Transition:
             "expected_version": self.expected_version,
             "fencing_token": self.fencing_token,
         }
+
+    def cas_params(self) -> dict[str, Any]:
+        """Bind parameters for the CAS head query; alias of :meth:`head_params`."""
+        return self.head_params()
 
 
 FORK_BRANCH_SQL = text(
@@ -225,15 +261,24 @@ INSERT_WRITES_SQL = text(
 async def insert_snapshot(
     conn: AsyncConnection,
     tr: Transition,
-    parent_id: uuid.UUID | None,
-    new_version: int,
+    parent_id: uuid.UUID | None = None,
+    new_version: int | None = None,
+    *,
+    parent_checkpoint_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    """Insert a new immutable checkpoint snapshot row at new_version."""
+    """Insert a new immutable checkpoint snapshot row at new_version.
+
+    ``parent_checkpoint_id`` is accepted as the Chapter 10 keyword spelling; the
+    original ``parent_id`` positional argument remains supported.
+    """
+    parent = parent_checkpoint_id if parent_checkpoint_id is not None else parent_id
+    if new_version is None:
+        raise ValueError("insert_snapshot requires new_version.")
     params: dict[str, Any] = {
         "checkpoint_id": str(tr.new_checkpoint_id),
         "workflow_id": str(tr.workflow_id),
         "branch_id": tr.branch_id,
-        "parent_checkpoint_id": str(parent_id) if parent_id is not None else None,
+        "parent_checkpoint_id": str(parent) if parent is not None else None,
         "step": tr.step,
         "version": new_version,
         "node_id": tr.node_id,
@@ -284,9 +329,9 @@ async def insert_writes(
 async def commit_transition(conn: AsyncConnection, tr: Transition) -> uuid.UUID:
     """Atomically verify the branch head via CAS, insert version + 1, and persist writes."""
     async with conn.begin_nested() if conn.in_transaction() else conn.begin():
-        row = (await conn.execute(CAS_HEAD_SQL, tr.head_params())).mappings().first()
+        row = (await conn.execute(CAS_HEAD_SQL, tr.cas_params())).mappings().first()
         if row is None:
-            head = (await conn.execute(READ_HEAD_SQL, tr.head_params())).mappings().first()
+            head = (await conn.execute(READ_HEAD_SQL, tr.cas_params())).mappings().first()
             if head is None:
                 raise ConcurrencyConflict("Target workflow branch does not exist.")
             if head["status"] != "RUNNING":
@@ -295,7 +340,12 @@ async def commit_transition(conn: AsyncConnection, tr: Transition) -> uuid.UUID:
                 )
             head_fencing_token = int(head["fencing_token"])
             if tr.fencing_token < head_fencing_token:
-                raise LeaseLost(worker_token=tr.fencing_token, head_token=head_fencing_token)
+                raise LeaseLost(
+                    f"Worker fencing token {tr.fencing_token} superseded by "
+                    f"{head_fencing_token}.",
+                    worker_token=tr.fencing_token,
+                    head_token=head_fencing_token,
+                )
 
             if not tr.writes_are_commutative:
                 raise ConcurrencyConflict(
@@ -308,9 +358,9 @@ async def commit_transition(conn: AsyncConnection, tr: Transition) -> uuid.UUID:
                 json.loads(raw_payload) if isinstance(raw_payload, str) else dict(raw_payload)
             )
             raise RetryFromVersion(
-                current_version=int(head["version"]),
-                current_checkpoint_id=uuid.UUID(str(head["checkpoint_id"])),
-                current_state_payload=parsed_payload,
+                latest_version=int(head["version"]),
+                head_checkpoint_id=uuid.UUID(str(head["checkpoint_id"])),
+                head_state=parsed_payload,
             )
 
         parent_checkpoint_id = uuid.UUID(str(row["checkpoint_id"]))
@@ -319,7 +369,7 @@ async def commit_transition(conn: AsyncConnection, tr: Transition) -> uuid.UUID:
             new_id = await insert_snapshot(
                 conn=conn,
                 tr=tr,
-                parent_id=parent_checkpoint_id,
+                parent_checkpoint_id=parent_checkpoint_id,
                 new_version=next_version,
             )
             await insert_writes(conn=conn, tr=tr, checkpoint_id=new_id)

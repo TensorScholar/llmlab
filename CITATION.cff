@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata below."
+type: software
+title: "Inside Production LLM Systems"
+authors:
+  - family-names: Atashi
+    given-names: Muhammad
+    email: muhammadatashii@gmail.com
+repository-code: "https://github.com/TensorScholar/llmlab"
+license: MIT
+version: 0.1.3

@@ -8,7 +8,7 @@ verify-part1:
 	@echo "[1/2] Running strict static type analysis (mypy)..."
 	mypy --strict llmlab tests
 	@echo "[2/2] Executing non-DB verification suite (no Docker required)..."
-	pytest -v tests/test_tracing_contracts.py tests/test_memory_roofline.py tests/test_loadgen_queueing.py tests/test_serving_architectures.py tests/test_graph_termination.py
+	pytest -v tests/test_tracing_contracts.py tests/test_memory_roofline.py tests/test_loadgen_queueing.py tests/test_serving_architectures.py tests/test_chapter10_api_alignment.py tests/test_graph_termination.py
 	@echo "============================================================"
 	@echo " PART 1 + STATIC VERIFICATION SUCCESSFUL"
 	@echo " PostgreSQL runtime tests: NOT RUN (run 'make verify-book')"

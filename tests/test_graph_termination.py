@@ -118,7 +118,7 @@ def test_agent_envelope_validation_and_capability_authorization() -> None:
         issued_at=datetime.now(timezone.utc),
         payload=ToolCallRequest(tool="query_index", arguments_json=b'{"q":"durable state"}'),
     )
-    authorize(valid_env, directory, authenticated_sender="supervisor")
+    authorize(valid_env, authenticated_sender="supervisor", directory=directory)
 
     # Unauthorized topology edge (search_worker -> db_worker is not allowed)
     lateral_env = AgentEnvelope(
@@ -133,7 +133,7 @@ def test_agent_envelope_validation_and_capability_authorization() -> None:
         payload=ToolCallRequest(tool="query_index", arguments_json=b'{"q":"lateral"}'),
     )
     with pytest.raises(UnauthorizedTopologyEdge):
-        authorize(lateral_env, directory, authenticated_sender="search_worker")
+        authorize(lateral_env, authenticated_sender="search_worker", directory=directory)
 
     # Unauthorized capability (search_worker attempting to invoke drop_table)
     escalation_env = AgentEnvelope(
@@ -148,7 +148,7 @@ def test_agent_envelope_validation_and_capability_authorization() -> None:
         payload=ToolCallRequest(tool="drop_table", arguments_json=b'{"table":"users"}'),
     )
     with pytest.raises(UnauthorizedCapabilityError):
-        authorize(escalation_env, directory, authenticated_sender="search_worker")
+        authorize(escalation_env, authenticated_sender="search_worker", directory=directory)
 
     # Extra fields are rejected by Pydantic ConfigDict(extra="forbid")
     with pytest.raises(ValidationError):

@@ -3,39 +3,55 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import json
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Awaitable, Callable, Final
+from typing import Any, AsyncIterator, Awaitable, Callable, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 IDEMPOTENCY_DOMAIN: Final[bytes] = b"llmlab/idempotency-key/v1"
 
+ProviderCall = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+StatusReconciler = Callable[..., Awaitable[dict[str, Any] | None]]
+
 
 class ProviderCapability(str, Enum):
     """Classification of an external provider's deduplication and query semantics."""
 
-    IDEMPOTENT_BY_KEY = "IDEMPOTENT_BY_KEY"
-    STATUS_QUERYABLE = "STATUS_QUERYABLE"
-    NON_IDEMPOTENT = "NON_IDEMPOTENT"
+    IDEMPOTENT_BY_KEY = "idempotent_by_key"
+    STATUS_QUERYABLE = "status_queryable"
+    NON_IDEMPOTENT = "non_idempotent"
 
 
-class UnknownSideEffectOutcome(Exception):
+class UnknownOutcomeError(RuntimeError):
     """Raised when an uncommitted INTENT is found for a provider that cannot deduplicate or query."""
 
-    def __init__(self, side_effect_key: str, intent_payload: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        effect_key: str | None = None,
+        intent_payload: dict[str, Any] | None = None,
+        *,
+        side_effect_key: str | None = None,
+    ) -> None:
+        key = effect_key if effect_key is not None else side_effect_key
+        if key is None:
+            key = "<unknown>"
+        payload = intent_payload if intent_payload is not None else {}
         super().__init__(
-            f"Side effect {side_effect_key} is in an Ambiguous (INTENT) state on a NON_IDEMPOTENT "
+            f"Side effect {key} is in an Ambiguous (INTENT) state on a NON_IDEMPOTENT "
             "provider; automatic retry is forbidden. Route to human or Saga reconciliation."
         )
-        self.side_effect_key = side_effect_key
-        self.intent_payload = intent_payload
+        self.effect_key = key
+        self.side_effect_key = key
+        self.intent_payload = payload
 
 
-UnknownOutcomeError = UnknownSideEffectOutcome
+UnknownSideEffectOutcome = UnknownOutcomeError
 
 
 class AmbiguousEffectReconciliationError(Exception):
@@ -149,37 +165,107 @@ async def _confirm_effect(
     )
 
 
+@asynccontextmanager
+async def _transaction_scope(
+    target: AsyncEngine | AsyncConnection,
+) -> AsyncIterator[AsyncConnection]:
+    """Open a short transaction on an engine/connection, using a savepoint when nested."""
+    if isinstance(target, AsyncEngine):
+        async with target.begin() as active_conn:
+            yield active_conn
+    elif target.in_transaction():
+        async with target.begin_nested():
+            yield target
+    else:
+        async with target.begin():
+            yield target
+
+
+async def _invoke_status_reconciler(
+    reconciler: StatusReconciler,
+    key: str,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Call a status reconciler with either ``(key)`` or ``(key, payload)``."""
+    try:
+        signature = inspect.signature(reconciler)
+    except (TypeError, ValueError):
+        return await reconciler(key, payload)
+
+    parameters = list(signature.parameters.values())
+    accepts_varargs = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters)
+    positional = [
+        p
+        for p in parameters
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if not accepts_varargs and len(positional) <= 1:
+        return await reconciler(key)
+    return await reconciler(key, payload)
+
+
 async def execute_idempotent_effect(
-    engine: AsyncEngine,
+    engine: AsyncEngine | AsyncConnection | None = None,
+    *,
+    conn: AsyncConnection | None = None,
     secret: bytes,
     ident: EffectIdentity,
-    checkpoint_id: uuid.UUID,
     write_index: int,
     branch_id: str,
     channel_name: str,
     request_payload: dict[str, Any],
     capability: ProviderCapability,
-    provider_call: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]],
-    status_Reconciler: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
+    checkpoint_id: uuid.UUID | None = None,
+    anchor_checkpoint_id: uuid.UUID | None = None,
+    provider_call: ProviderCall | None = None,
+    dispatch_rpc: ProviderCall | None = None,
+    status_Reconciler: StatusReconciler | None = None,
+    query_status_rpc: StatusReconciler | None = None,
 ) -> dict[str, Any]:
     """Execute an external side effect across the 3-state physical / 5-state logical lifecycle.
 
+    The first argument may be an :class:`AsyncEngine` or an :class:`AsyncConnection`.
+    ``checkpoint_id``/``anchor_checkpoint_id``, ``provider_call``/``dispatch_rpc``, and
+    ``status_Reconciler``/``query_status_rpc`` are accepted as equivalent spellings so the
+    Chapter 10 listings and the repository API remain interchangeable.
+
     Mapping between physical storage (`checkpoint_writes.write_state`) and the 5-state lifecycle:
       1. Attempted  -> Phase 1 transaction inserts `write_state = 'INTENT'` (if not already present).
-      2. Dispatched -> Phase 2 invokes `provider_call(key, request_payload)` outside any DB transaction.
+      2. Dispatched -> Phase 2 invokes the provider callable outside any DB transaction.
       3. Confirmed  -> Phase 3 updates `write_state = 'COMMITTED'` with `recorded_response`.
       4. Ambiguous  -> On recovery, discovering a pre-existing `write_state = 'INTENT'` proves a prior
                        worker entered Phase 1 and may have dispatched Phase 2 before crashing.
-      5. Reconciled -> Resolved via `status_Reconciler`, idempotent replay (`IDEMPOTENT_BY_KEY`), or
-                       halting for human/Saga intervention (`UnknownSideEffectOutcome`).
+      5. Reconciled -> Resolved via the status reconciler, idempotent replay
+                       (`IDEMPOTENT_BY_KEY`), or halting for human/Saga intervention
+                       (`UnknownOutcomeError` / `UnknownSideEffectOutcome`).
     """
+    executor = engine if engine is not None else conn
+    if executor is None:
+        raise ValueError("execute_idempotent_effect requires an AsyncEngine or AsyncConnection.")
+
+    checkpoint = (
+        anchor_checkpoint_id if anchor_checkpoint_id is not None else checkpoint_id
+    )
+    if checkpoint is None:
+        raise ValueError(
+            "execute_idempotent_effect requires checkpoint_id or anchor_checkpoint_id."
+        )
+
+    dispatch = provider_call if provider_call is not None else dispatch_rpc
+    if dispatch is None:
+        raise ValueError("execute_idempotent_effect requires provider_call or dispatch_rpc.")
+
+    reconciler = (
+        status_Reconciler if status_Reconciler is not None else query_status_rpc
+    )
+
     key = idempotency_key(secret, ident)
 
     # Phase 1: Durable INTENT registration or prior-state discovery (short transaction)
     is_preexisting_intent = False
-    async with engine.begin() as conn:
+    async with _transaction_scope(executor) as active_conn:
         existing = (
-            await conn.execute(
+            await active_conn.execute(
                 READ_EFFECT_ROW_SQL,
                 {"workflow_id": ident.workflow_id, "side_effect_key": key},
             )
@@ -194,10 +280,10 @@ async def execute_idempotent_effect(
                 return parsed_resp
             is_preexisting_intent = True
         else:
-            await conn.execute(
+            await active_conn.execute(
                 RECORD_INTENT_SQL,
                 {
-                    "checkpoint_id": str(checkpoint_id),
+                    "checkpoint_id": str(checkpoint),
                     "write_index": write_index,
                     "workflow_id": ident.workflow_id,
                     "branch_id": branch_id,
@@ -211,24 +297,28 @@ async def execute_idempotent_effect(
     # Handle the Ambiguous state if an uncommitted INTENT row already existed prior to this run
     if is_preexisting_intent:
         if capability == ProviderCapability.NON_IDEMPOTENT:
-            raise UnknownSideEffectOutcome(side_effect_key=key, intent_payload=request_payload)
+            raise UnknownOutcomeError(effect_key=key, intent_payload=request_payload)
 
         if capability == ProviderCapability.STATUS_QUERYABLE:
-            if status_Reconciler is None:
+            if reconciler is None:
                 raise AmbiguousEffectReconciliationError(
-                    f"Provider for key {key} is STATUS_QUERYABLE, but no status_Reconciler was supplied."
+                    f"Provider for key {key} is STATUS_QUERYABLE, but no status reconciler was supplied."
                 )
-            observed_response = await status_Reconciler(key, request_payload)
+            observed_response = await _invoke_status_reconciler(
+                reconciler, key, request_payload
+            )
             if observed_response is not None:
-                async with engine.begin() as conn:
-                    await _confirm_effect(conn, ident.workflow_id, key, observed_response)
+                async with _transaction_scope(executor) as active_conn:
+                    await _confirm_effect(
+                        active_conn, ident.workflow_id, key, observed_response
+                    )
                 return observed_response
 
     # Phase 2: Dispatched (outside DB transaction; connection returned to pool)
-    response = await provider_call(key, request_payload)
+    response = await dispatch(key, request_payload)
 
     # Phase 3: Confirmed (short transaction)
-    async with engine.begin() as conn:
-        await _confirm_effect(conn, ident.workflow_id, key, response)
+    async with _transaction_scope(executor) as active_conn:
+        await _confirm_effect(active_conn, ident.workflow_id, key, response)
 
     return response

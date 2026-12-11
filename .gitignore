@@ -26,6 +26,13 @@ dmypy.json
 .coverage.*
 htmlcov/
 
+# Secrets and local environment files
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
 # OS / Editor artifacts
 .DS_Store
 .AppleDouble
