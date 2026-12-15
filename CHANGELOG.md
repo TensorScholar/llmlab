@@ -5,6 +5,11 @@ All notable changes to the `llmlab` reference repository are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Rewrote `README.md` as a concise engineering spec and added light and dark architecture diagrams (`assets/architecture-light.svg`, `assets/architecture-dark.svg`).
+
 ## [0.1.3] - 2026-12-11
 
 ### Added
@@ -32,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dual-mode architectural diagrams under `assets/figures/` (digital color and print-ready grayscale).
 - Grace-period and row-level locking controls for external side-effect reconciliation.
 
-## [0.1.1] - 2026-11-07
+## [0.1.1] - 2026-11-08
 
 ### Fixed
 - **Valid UUIDv7 Literals**: Replaced invalid test UUID literals with valid RFC 9562 hexadecimal UUIDv7 literals (`0192f3a4-7c1b-7ae2-9d34-000000000001`), ensuring all PostgreSQL `uuid` casts and test fixtures execute without syntax or parsing errors.
